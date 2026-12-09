@@ -176,9 +176,39 @@ jobs:
           DATE: ${{ steps.date.outputs.date }}
         run: pnpm tsx src/index.ts notify --target-repo "$TARGET_REPO" --date "$DATE"
 
+  keepalive:
+    name: Keep schedule alive
+    # Public repo: GitHub disables this workflow's schedule after 60 days without repository
+    # activity — silently, since the alert job can't run either (happened 2026-09-10 and
+    # 2026-12-08). Push an empty commit once main has been idle for IDLE_DAYS so the timer
+    # never runs out.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Push an empty commit if main has been idle
+        env:
+          IDLE_DAYS: '45'
+        run: |
+          age_days() { echo $(( ($(date +%s) - $(git log -1 --format=%ct "$1")) / 86400 )); }
+          AGE=$(age_days HEAD)
+          echo "last commit on main: ${AGE}d ago (threshold ${IDLE_DAYS}d)"
+          [ "$AGE" -lt "$IDLE_DAYS" ] && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --allow-empty -m "chore: keepalive — main idle for ${AGE}d"
+          if ! git push origin HEAD:main; then
+            # An overlapping run may have pushed first; that's fine as long as main is fresh now.
+            git fetch --depth=1 origin main
+            [ "$(age_days FETCH_HEAD)" -lt 1 ] || exit 1
+          fi
+
   alert:
     name: Edge-triggered failure / recovery alert
-    needs: [prepare, sync, notify]
+    needs: [prepare, sync, notify, keepalive]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -189,8 +219,9 @@ jobs:
           PREPARE_RESULT: ${{ needs.prepare.result }}
           SYNC_RESULT: ${{ needs.sync.result }}
           NOTIFY_RESULT: ${{ needs.notify.result }}
+          KEEPALIVE_RESULT: ${{ needs.keepalive.result }}
         run: |
-          if [ "$PREPARE_RESULT" = "failure" ] || [ "$SYNC_RESULT" = "failure" ] || [ "$NOTIFY_RESULT" = "failure" ]; then
+          if [ "$PREPARE_RESULT" = "failure" ] || [ "$SYNC_RESULT" = "failure" ] || [ "$NOTIFY_RESULT" = "failure" ] || [ "$KEEPALIVE_RESULT" = "failure" ]; then
             CURRENT="failure"
           else
             CURRENT="success"
@@ -209,10 +240,11 @@ jobs:
           PREPARE_RESULT: ${{ needs.prepare.result }}
           SYNC_RESULT: ${{ needs.sync.result }}
           NOTIFY_RESULT: ${{ needs.notify.result }}
+          KEEPALIVE_RESULT: ${{ needs.keepalive.result }}
         run: |
           [ -z "$FEISHU_WEBHOOK_URL" ] && { echo "no webhook"; exit 0; }
           BODY=$(jq -nc \
-            --arg text "❌ osmosis daily-sync 失败 (run ${GITHUB_RUN_ID})\nprepare: ${PREPARE_RESULT} | sync: ${SYNC_RESULT} | notify: ${NOTIFY_RESULT}\n${RUN_URL}" \
+            --arg text "❌ osmosis daily-sync 失败 (run ${GITHUB_RUN_ID})\nprepare: ${PREPARE_RESULT} | sync: ${SYNC_RESULT} | notify: ${NOTIFY_RESULT} | keepalive: ${KEEPALIVE_RESULT}\n${RUN_URL}" \
             '{msg_type:"text", content:{text:$text}}')
           curl -fsS -X POST -H "Content-Type: application/json" -d "$BODY" "$FEISHU_WEBHOOK_URL"
 
