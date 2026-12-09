@@ -15,10 +15,11 @@ If any step fails, the PR cannot merge (assuming branch protection requires CI).
 
 ## `.github/workflows/daily-sync.yml` — operational pipeline
 
-Three jobs, hourly cron at minute 17 (`17 * * * *`) + manual `workflow_dispatch`. The odd minute is deliberate: GitHub delays — and under load drops — schedule events queued at the top of the hour, so don't move it back to `:00`.
+Five jobs, hourly cron at minute 17 (`17 * * * *`) + manual `workflow_dispatch`. The odd minute is deliberate: GitHub delays — and under load drops — schedule events queued at the top of the hour, so don't move it back to `:00`.
 
 ```
-prepare ──► sync (matrix per subscription, fail-fast: false) ──► notify
+prepare ──► sync (matrix per subscription, fail-fast: false) ──► notify ──┐
+keepalive ─────────────────────────────────────────────────────────────────┴──► alert
 ```
 
 ### `prepare`
@@ -88,9 +89,15 @@ Per [GitHub's guidance](https://github.blog/security/vulnerability-research/how-
 - **Never** interpolate `${{ ... }}` directly inside `run:` commands when the value comes from anything that could be attacker-controlled. Move it to an `env:` block and reference via `"$VAR"`.
 - For values that are repo-internal and trusted (e.g. `${{ matrix.name }}` derived from our own yaml files, `${{ steps.fetch.outputs.date }}` derived from our own CLI), still prefer the env-var pattern as a habit. The current `daily-sync.yml` follows this convention — keep it that way when adding steps.
 
+### `keepalive`
+
+This repo is public, so GitHub disables the `schedule` trigger after **60 days without repository activity** — silently, because `alert` can't run in a workflow that never starts (happened 2026-09-10 and 2026-12-08). `keepalive` runs on every scheduled run of `main`: if the newest commit on `main` is older than `IDLE_DAYS` (45), it pushes an empty `chore: keepalive — main idle for <n>d` commit with the job-scoped `GITHUB_TOKEN` (`contents: write`). Pushes made with `GITHUB_TOKEN` don't trigger other workflows, so CI doesn't run on them. If an overlapping run pushed first, the job passes as long as `main` is now fresh.
+
+If the schedule does get disabled (`gh workflow list --all` → `disabled_inactivity`): `gh workflow enable daily-sync.yml && gh workflow run daily-sync.yml`, then backfill missed days (see `OSMOSIS_DATE` in `CLAUDE.md`).
+
 ## Failure / recovery alerts
 
-A fourth job, `alert`, runs after `prepare`/`sync`/`notify` regardless of outcome and edge-triggers a feishu text message:
+The `alert` job runs after `prepare`/`sync`/`notify`/`keepalive` regardless of outcome and edge-triggers a feishu text message:
 
 - **success → failure**: `❌ osmosis daily-sync 失败 (run <id>) ... <run url>`
 - **failure → success**: `✅ osmosis daily-sync 已恢复 (run <id>) <run url>`

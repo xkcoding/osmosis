@@ -49,7 +49,6 @@ osmosis/
 │       ├── wecom.ts
 │       └── feishu.ts
 ├── subscriptions/
-│   ├── builderpulse.yml
 │   ├── juya-ai-daily.yml
 │   └── aihot.yml
 ├── prompts/
@@ -79,7 +78,7 @@ pnpm tsx src/index.ts list
 
 # 拉取单个源到指定目录
 TARGET_REPO=xkcoding/second-brain GITHUB_TOKEN=ghp_xxx \
-  pnpm fetch --subscription builderpulse --output-dir /tmp/vault
+  pnpm fetch --subscription aihot --output-dir /tmp/vault
 
 # 生成摘要
 TARGET_REPO=xkcoding/second-brain GITHUB_TOKEN=ghp_xxx \
